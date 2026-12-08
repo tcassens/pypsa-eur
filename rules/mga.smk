@@ -9,9 +9,7 @@ import yaml
 # Prefer parallel aggregation over monolithic compute when both could produce the output
 ruleorder: aggregate_near_opt > compute_near_opt
 
-# test_operations only exists for overnight foresight
-if config["foresight"] == "overnight":
-    ruleorder: validation_mga > test_operations
+ruleorder: validation_mga > test_operations
 
 with open(config["run"]["stress_tests"]["design_years"]) as f:
     DESIGN_YEARS = list(yaml.safe_load(f).keys())
@@ -23,6 +21,7 @@ with open(config["run"]["stress_tests"]["stress_years"]) as f:
 PATHWAY_C = r"([oc]\d{4}-)*c\d{4}"  # ends in a c step
 PATHWAY_O = r"([oc]\d{4}-)*c\d{4}(-[oc]\d{4})*-o\d{4}"  # contains a c step, ends in an o step
 PATHWAY_SUFFIX = r"(_" + PATHWAY_O + ")?"  # MGA on "" = cost-opt network, "_c2030-o2040" = o pathway network
+PATHWAY_ANY_SUFFIX = r"(_[oc]\d{4}(-[oc]\d{4})*)?"  # stress tests on "" = cost-opt network or any pathway network
 
 
 
@@ -66,6 +65,62 @@ rule compute_near_opt:
         "../envs/environment.yaml"
     script:
         "../scripts/compute_near_opt.py"
+
+# Operational testing of a solved network (cost-opt or pathway) with different weather years
+def val_op(suffix):   # test_operations
+    return (RESULTS + "validation/{operational_year}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}/" + suffix)
+
+rule test_operations:
+    wildcard_constraints:
+        operational_year=r"weather_year_\d+_\d+H",
+        pathway_suffix=PATHWAY_ANY_SUFFIX,
+    params:
+        solving=config_provider("solving"),
+        foresight=config_provider("foresight"),
+        co2_sequestration_potential=config_provider(
+            "sector", "co2_sequestration_potential", default=200
+        ),
+        custom_extra_functionality=input_custom_extra_functionality,
+    input:
+        network=RESULTS
+        + "networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.nc",
+        weather_network = "resources/" + config["run"]["prefix"] + "/{operational_year}/networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}.nc",
+    output:
+        network=RESULTS + "networks/{operational_year}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.nc",
+        load_shedding=val_op("load_shedding.csv"),
+        heat_shedding=val_op("heat_shedding.csv"),
+        net_load=val_op("net_load.csv"),
+        emissions=val_op("emissions.csv"),
+        elec_prices=val_op("elec_prices.csv"),
+        heat_prices=val_op("heat_prices.csv"),
+        h2_prices=val_op("h2_prices.csv"),
+        co2_prices=val_op("co2_prices.csv"),
+        objective=val_op("objective.json"),
+        metadata=val_op("metadata.json"),
+    shadow:
+        None
+    log:
+        solver=RESULTS
+        + "logs/{operational_year}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_solver.log",
+        memory=RESULTS
+        + "logs/{operational_year}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_memory.log",
+        python=RESULTS
+        + "logs/{operational_year}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_python.log",
+    retries: 3
+    threads: solver_threads
+    resources:
+        mem_mb=config_provider("solving", "mem_mb"),
+        runtime=8 * 60,
+    benchmark:
+        (
+            RESULTS
+            + "benchmarks/test_operations/{operational_year}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}"
+        )
+    conda:
+        "../envs/environment.yaml"
+    script:
+        "../scripts/test_operations.py"
+
 
 def val_mga(suffix):  # validation_mga
     return ("results/" + config["run"]["prefix"] +

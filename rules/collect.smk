@@ -260,6 +260,23 @@ rule collect_pathways:
         ] if config.get("near-opt", {}).get("pathway", {}).get("enable", False) else [],
 
 
+rule test_pathway_networks:
+    """Stress-test the networks of all o/c pathways at every horizon (cost-opt networks: test_networks)."""
+    input:
+        lambda w: [
+            f"results/{config['run']['prefix']}/{design_year}/validation/{operational_year}_{scenario}_{pathway}/{suffix}"
+            for design_year in design_years(config["run"]["stress_tests"]["design_years"])
+            for operational_year in test_years(config["run"]["stress_tests"]["stress_years"])
+            for i, horizon in enumerate(config["scenario"]["planning_horizons"])
+            for scenario in expand(
+                "base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}",
+                **{**config["scenario"], "planning_horizons": horizon},
+            )
+            for pathway in pathway_names(config["scenario"]["planning_horizons"][: i + 1])
+            for suffix in ["load_shedding.csv", "heat_shedding.csv", "net_load.csv", "emissions.csv", "elec_prices.csv", "heat_prices.csv", "h2_prices.csv", "co2_prices.csv", "objective.json"]
+        ] if config.get("near-opt", {}).get("pathway", {}).get("enable", False) else [],
+
+
 def balance_map_paths(kind, w):
     """
     kind = "static" or "interactive"
