@@ -179,7 +179,7 @@ def generate_random_directions(dimension_names, n_directions, seed=None):
     return directions
 
 
-def generate_halton_directions(dimension_names, n_directions):
+def generate_halton_directions(dimension_names, n_directions, seed=None):
     """
     Generate directions using Halton sequence.
 
@@ -199,7 +199,8 @@ def generate_halton_directions(dimension_names, n_directions):
 
     directions = generate_directions_halton(
         keys=dimension_names,
-        n_directions=n_directions
+        n_directions=n_directions,
+        seed=seed,
     )
 
     return directions
@@ -317,7 +318,7 @@ if __name__ == "__main__":
             all_directions.append(random_dirs)
         elif direction_method == "halton":
             logger.info(f"Generating {n_iterations} Halton directions")
-            halton_dirs = generate_halton_directions(dimension_names, n_iterations)
+            halton_dirs = generate_halton_directions(dimension_names, n_iterations, approx_config.get("seed", 123))
             all_directions.append(halton_dirs)
         else:
             raise ValueError(f"Unknown direction method: {direction_method}")
