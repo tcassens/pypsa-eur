@@ -61,11 +61,18 @@ def restore_extendable(m, n, fixed):
         c.loc[idx, f"{attr}_extendable"] = True
 
 
-def add_centre_constraints(m, dimensions, centre):
-    """Pin each dimension total (EUR, as ``coord_*``) to the centre."""
+def add_centre_constraints(m, dimensions, centre, tol=0.0):
+    """
+    Pin each dimension total (EUR, as ``coord_*``) to the centre, exactly or,
+    with ``tol`` > 0, within a relative band ``centre * (1 -/+ tol)``.
+    """
     for k, weights in dimensions.items():
         lhs = m.optimize.build_linexpr_from_weights(weights).sum()
-        m.model.add_constraints(lhs == centre[k], name=f"chebyshev-{k}")
+        if tol > 0:
+            m.model.add_constraints(lhs >= centre[k] * (1 - tol), name=f"chebyshev-{k}-lower")
+            m.model.add_constraints(lhs <= centre[k] * (1 + tol), name=f"chebyshev-{k}-upper")
+        else:
+            m.model.add_constraints(lhs == centre[k], name=f"chebyshev-{k}")
 
 
 def dimension_nom_totals(m, dimensions):
@@ -156,6 +163,12 @@ if __name__ == "__main__":
     if solver_name == "gurobi":
         logging.getLogger("gurobipy").setLevel(logging.CRITICAL)
 
+    # exact pin first; on Snakemake retries a +/-0.1% band (barrier can stall on exact pins)
+    pin_tol = 0.0
+    if attempt > 1:
+        pin_tol = float(mga_config["pathway"].get("retry_pin_tolerance", 0.001))
+    logger.info(f"Pin tolerance: {pin_tol:.2%} (attempt {attempt})")
+
     with memory_logger(
         filename=getattr(snakemake.log, "memory", None),
         interval=solving.get("mem_logging_frequency", 30),
@@ -167,7 +180,7 @@ if __name__ == "__main__":
             config=snakemake.config,
             planning_horizons=planning_horizons,
         )  # CO2 budget etc., same as MGA
-        add_centre_constraints(m, dimensions, centre)
+        add_centre_constraints(m, dimensions, centre, tol=pin_tol)
         status, condition = m.optimize.solve_model(
             solver_name=solver_name,
             solver_options=solver_options,
@@ -209,6 +222,7 @@ if __name__ == "__main__":
         "coord": coords.to_dict(),  # EUR, same expression as coord_*
         "deviation": deviation,
         "max_rel_deviation": rel_dev,
+        "pin_tolerance": pin_tol,
         "nom_total": dimension_nom_totals(m, dimensions),  # MW / MWh, information
         "radius": centre_info["radius"],
         "cost": cost,  # objective + fixed cost, as in the budget constraint
