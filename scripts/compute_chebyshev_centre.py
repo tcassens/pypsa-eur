@@ -12,6 +12,12 @@ of these points (inner approximation of the near-optimal set), so it is a
 convex combination of feasible near-optimal solutions. The cost-optimal point
 is not added: it almost always lies in the interior of the hull, and loading
 the network only for that is slow.
+
+With ``near-opt.pathway.centre_design: combination`` the centre is also written
+as convex weights over the MGA points (``weights``, minimum-norm, so spread over
+as many points as possible). ``solve_chebyshev_network.py`` then fixes every
+capacity to the same combination of the points' capacities instead of pinning
+the dimension totals.
 """
 
 import json
@@ -19,7 +25,7 @@ import logging
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import linprog
+from scipy.optimize import linprog, minimize
 from scipy.spatial import ConvexHull
 
 from _helpers import (
@@ -101,6 +107,54 @@ def chebyshev_centre(points, range_tol=1e-6, normalize=False):
     return centre, radius * 1e6
 
 
+def combination_weights(points, centre, range_tol=1e-6, tol=1e-8):
+    """
+    Convex weights over the MGA points that reproduce the centre.
+
+    ``min ||w||^2  s.t.  sum_k w_k * points_k = centre, sum_k w_k = 1, w >= 0``.
+    Many weight vectors satisfy the equalities (one per dimension plus the sum);
+    the minimum-norm one spreads the centre over as many points as possible.
+    Dimensions are min-max scaled for the solver only (equalities and objective
+    are unit-free); zero-range dimensions are skipped (any convex combination
+    reproduces them).
+
+    Returns
+    -------
+    pd.Series
+        Weight per point (index ``dir_hash``), summing to 1.
+    """
+    ranges = points.max() - points.min()
+    kept = ranges.index[ranges > range_tol * ranges.max()]
+    A = ((points[kept] - points[kept].min()) / ranges[kept]).to_numpy().T  # dims x points
+    b = ((centre[kept] - points[kept].min()) / ranges[kept]).to_numpy()
+    k = len(points)
+    res = minimize(
+        lambda w: w @ w,
+        np.full(k, 1 / k),
+        jac=lambda w: 2 * w,
+        bounds=[(0, 1)] * k,
+        constraints=[
+            {"type": "eq", "fun": lambda w: A @ w - b, "jac": lambda w: A},
+            {"type": "eq", "fun": lambda w: w.sum() - 1, "jac": lambda w: np.ones((1, k))},
+        ],
+        method="SLSQP",
+        options={"maxiter": 1000, "ftol": 1e-14},
+    )
+    w = np.clip(res.x, 0, None)
+    w /= w.sum()
+    err = np.abs(A @ w - b).max()  # scaled units, i.e. relative to each dimension's range
+    if not res.success or err > tol:
+        raise RuntimeError(
+            f"Combination weights failed: {res.message}, max centre error {err:.2e} (scaled)"
+        )
+    weights = pd.Series(w, index=points.index)
+    logger.info(
+        f"Combination weights: {int((w > 1e-4).sum())} points > 1e-4, max {w.max():.3f}, "
+        f"effective number {1 / (w @ w):.1f}, max centre error {err:.1e} (scaled)"
+    )
+    return weights
+
+
 if __name__ == "__main__":
     if "snakemake" not in globals():
         from _helpers import mock_snakemake
@@ -144,6 +198,13 @@ if __name__ == "__main__":
         "min": points.min().to_dict(),  # MGA range per dim
         "max": points.max().to_dict(),
     }
+
+    centre_design = mga_config["pathway"].get("centre_design", "pins")
+    if centre_design not in ("pins", "combination"):
+        raise ValueError(f"near-opt.pathway.centre_design '{centre_design}' is not supported")
+    out["centre_design"] = centre_design
+    if centre_design == "combination":  # capacities fixed to this combination of the MGA points
+        out["weights"] = combination_weights(points, centre).to_dict()
     with open(snakemake.output.centre, "w") as f:
         json.dump(out, f, indent=2)
     logger.info(f"Centre written to {snakemake.output.centre}")

@@ -13,13 +13,21 @@ then each dimension total ``sum capital_cost * nom`` over the extendable assets
 the normal cost objective is minimised. Everything within a dimension (split
 across nodes and technologies), storage, heating and dispatch is re-optimised.
 
+With ``near-opt.pathway.centre_design: combination`` nothing is pinned: every
+extendable capacity is fixed (``*_nom_min = *_nom_max``) to the convex
+combination of the MGA points' capacities with the centre's ``weights``
+(capacities from ``{cache_dir}/caps/``). The dimension totals then equal the
+centre by linearity, and only the dispatch is optimised.
+
 The network is exported like a cost-optimal myopic solve, so the next horizon
 can be built on it with ``add_brownfield``.
 """
 
 import json
 import logging
+from pathlib import Path
 
+import pandas as pd
 import pypsa
 import yaml
 
@@ -73,6 +81,60 @@ def add_centre_constraints(m, dimensions, centre, tol=0.0):
             m.model.add_constraints(lhs <= centre[k] * (1 + tol), name=f"chebyshev-{k}-upper")
         else:
             m.model.add_constraints(lhs == centre[k], name=f"chebyshev-{k}")
+
+
+def combination_capacities(cache_dir, network_hash, weights):
+    """
+    ``sum_k w_k * caps_k`` over the MGA points, from the per-point capacity
+    files ``caps_{network_hash}_{dir_hash}.csv`` (``export_mga_capacities``).
+    Index ``(component, name, attribute)``, attribute e.g. ``p_nom_opt``.
+    """
+    caps = None
+    for dir_hash, w in weights.items():
+        if w <= 0:
+            continue
+        f = Path(cache_dir) / "caps" / f"caps_{network_hash}_{dir_hash}.csv"
+        if not f.exists():
+            raise FileNotFoundError(f"Capacities of MGA point {dir_hash} missing: {f}")
+        c = pd.read_csv(f).set_index(["component", "name", "attribute"])["value"] * w
+        caps = c if caps is None else caps.add(c, fill_value=0.0)
+    return caps
+
+
+def fix_capacities(m, caps, tol=0.0):
+    """
+    Fix every extendable capacity of ``m`` to ``caps`` through its bounds
+    (``*_nom_min``/``*_nom_max``, within ``caps * (1 -/+ tol)``); the extendable
+    flag stays, so costs and the export are as for a normal solve. Negative
+    averages (numerical noise of the MGA solves) are clipped to 0. Returns the
+    original bounds, for ``restore_bounds``: call it right after ``create_model``
+    (the bounds are then in the model), so constraints built later from the
+    static data (``extra_functionality``) and the export see the real bounds.
+    """
+    original = {}
+    for (comp, attr_opt), values in caps.groupby(level=["component", "attribute"]):
+        attr = attr_opt.removesuffix("_opt")
+        c = m.components[comp].static
+        values = values.droplevel(["component", "attribute"])
+        ext = c.index[c[f"{attr}_extendable"]]
+        missing = ext.difference(values.index)
+        if len(missing):
+            raise ValueError(f"No combined capacity for extendable {comp} {list(missing)[:5]}")
+        v = values.reindex(ext)
+        if (v < 0).any():
+            logger.info(f"Clipping negative combined {comp} {attr}: {v[v < 0].to_dict()}")
+            v = v.clip(lower=0.0)
+        original[comp] = (attr, c.loc[ext, [f"{attr}_min", f"{attr}_max"]].copy())
+        c.loc[ext, f"{attr}_min"] = v * (1 - tol)
+        c.loc[ext, f"{attr}_max"] = v * (1 + tol)
+        logger.info(f"Fixed {len(ext)} extendable {comp} {attr} to the combination (tol {tol:.2%})")
+    return original
+
+
+def restore_bounds(m, original):
+    """Undo ``fix_capacities`` on the static data after solving (``*_opt`` stays)."""
+    for comp, (attr, bounds) in original.items():
+        m.components[comp].static.loc[bounds.index, bounds.columns] = bounds
 
 
 def dimension_nom_totals(m, dimensions):
@@ -142,7 +204,10 @@ if __name__ == "__main__":
         raise ValueError(
             f"Dimensions {sorted(dimensions)} do not match centre {sorted(centre)}"
         )
-    logger.info(f"Pinning dimensions {list(dimensions)} to the Chebyshev centre")
+    centre_design = centre_info.get("centre_design", "pins")  # older centre JSONs: pins
+    if centre_design == "combination" and "weights" not in centre_info:
+        raise ValueError("centre_design 'combination' needs the centre's weights")
+    logger.info(f"Centre design '{centre_design}' for dimensions {list(dimensions)}")
 
     # C* of the MGA budget: the cost-opt network of this horizon. The parent MGA used the
     # remaining slack s' with (1 + s') * C(parent) = (1 + s) * C*, so no extra network is loaded
@@ -163,24 +228,37 @@ if __name__ == "__main__":
     if solver_name == "gurobi":
         logging.getLogger("gurobipy").setLevel(logging.CRITICAL)
 
-    # exact pin first; on Snakemake retries a +/-0.1% band (barrier can stall on exact pins)
+    # exact pin / fixed capacities first; on Snakemake retries a +/-0.1% band (barrier can
+    # stall on exact pins; combined capacities meet linear capacity equalities only to
+    # solver tolerance)
     pin_tol = 0.0
     if attempt > 1:
         pin_tol = float(mga_config["pathway"].get("retry_pin_tolerance", 0.001))
     logger.info(f"Pin tolerance: {pin_tol:.2%} (attempt {attempt})")
+
+    original_bounds = {}
+    if centre_design == "combination":  # bounds must be set before the model is built
+        caps = combination_capacities(
+            mga_config["cache_dir"], centre_info["network_hash"], centre_info["weights"]
+        )
+        original_bounds = fix_capacities(m, caps, tol=pin_tol)
 
     with memory_logger(
         filename=getattr(snakemake.log, "memory", None),
         interval=solving.get("mem_logging_frequency", 30),
     ) as mem:
         m.optimize.create_model(multi_investment_periods=False)  # same as MGA
+        # the variable bounds are in the model now; restore the static bounds before
+        # extra_functionality reads them (e.g. solar potential uses solar p_nom_max)
+        restore_bounds(m, original_bounds)
         apply_extra_functionality(
             m,
             m.snapshots,
             config=snakemake.config,
             planning_horizons=planning_horizons,
         )  # CO2 budget etc., same as MGA
-        add_centre_constraints(m, dimensions, centre, tol=pin_tol)
+        if centre_design == "pins":
+            add_centre_constraints(m, dimensions, centre, tol=pin_tol)
         status, condition = m.optimize.solve_model(
             solver_name=solver_name,
             solver_options=solver_options,
@@ -218,6 +296,7 @@ if __name__ == "__main__":
         "network_hash": centre_info["network_hash"],  # MGA the centre came from
         "status": status,
         "condition": condition,
+        "centre_design": centre_design,
         "centre": centre,
         "coord": coords.to_dict(),  # EUR, same expression as coord_*
         "deviation": deviation,
