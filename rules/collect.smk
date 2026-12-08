@@ -277,6 +277,22 @@ rule test_pathway_networks:
         ] if config.get("near-opt", {}).get("pathway", {}).get("enable", False) else [],
 
 
+rule test_shock_networks:
+    """Shock tests (run.stress_tests.shocks) on the cost-opt network and all o/c pathway networks at every horizon."""
+    input:
+        lambda w: [
+            f"results/{config['run']['prefix']}/{design_year}/validation/{shock}_{scenario}{pathway}/objective.json"
+            for design_year in design_years(config["run"]["stress_tests"]["design_years"])
+            for shock in config["run"]["stress_tests"].get("shocks", {})
+            for i, horizon in enumerate(config["scenario"]["planning_horizons"])
+            for scenario in expand(
+                "base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}",
+                **{**config["scenario"], "planning_horizons": horizon},
+            )
+            for pathway in [""] + ["_" + p for p in pathway_names(config["scenario"]["planning_horizons"][: i + 1])]
+        ],
+
+
 def balance_map_paths(kind, w):
     """
     kind = "static" or "interactive"

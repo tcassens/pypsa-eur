@@ -122,6 +122,62 @@ rule test_operations:
         "../scripts/test_operations.py"
 
 
+# Shock tests (run.stress_tests.shocks): re-dispatch of a solved network with its own (design) weather
+def val_shock(suffix):   # test_shock
+    return (RESULTS + "validation/{shock}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}/" + suffix)
+
+rule test_shock:
+    wildcard_constraints:
+        shock=r"shock-[a-zA-Z0-9-]+",
+        pathway_suffix=PATHWAY_ANY_SUFFIX,
+    params:
+        solving=config_provider("solving"),
+        foresight=config_provider("foresight"),
+        co2_sequestration_potential=config_provider(
+            "sector", "co2_sequestration_potential", default=200
+        ),
+        custom_extra_functionality=input_custom_extra_functionality,
+        shock=lambda w: config_provider("run", "stress_tests", "shocks")(w)[w.shock],
+    input:
+        network=RESULTS
+        + "networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.nc",
+    output:
+        network=RESULTS + "networks/{shock}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.nc",
+        load_shedding=val_shock("load_shedding.csv"),
+        heat_shedding=val_shock("heat_shedding.csv"),
+        net_load=val_shock("net_load.csv"),
+        emissions=val_shock("emissions.csv"),
+        elec_prices=val_shock("elec_prices.csv"),
+        heat_prices=val_shock("heat_prices.csv"),
+        h2_prices=val_shock("h2_prices.csv"),
+        co2_prices=val_shock("co2_prices.csv"),
+        objective=val_shock("objective.json"),
+        metadata=val_shock("metadata.json"),
+    shadow:
+        None
+    log:
+        solver=RESULTS
+        + "logs/{shock}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_solver.log",
+        memory=RESULTS
+        + "logs/{shock}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_memory.log",
+        python=RESULTS
+        + "logs/{shock}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_python.log",
+    retries: 3
+    threads: solver_threads
+    resources:
+        mem_mb=config_provider("solving", "mem_mb"),
+        runtime=8 * 60,
+    benchmark:
+        (
+            RESULTS
+            + "benchmarks/test_shock/{shock}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}"
+        )
+    conda:
+        "../envs/environment.yaml"
+    script:
+        "../scripts/test_operations.py"
+
+
 def val_mga(suffix):  # validation_mga
     return ("results/" + config["run"]["prefix"] +
             "/{design_year}/validation/mga_{network_hash}_{dir_hash}_{operational_year}"

@@ -79,6 +79,24 @@ def set_weather(
             )
         target.loc[:, list(matched)] = source[list(matched.values())].values
 
+def apply_shock(n: pypsa.Network, shock: dict) -> None:
+    """Scale fuel prices (type price: generator marginal_cost) or demand (type demand: load p_set)
+    of the given carriers by factor (run.stress_tests.shocks)."""
+    component, attr = {"price": ("Generator", "marginal_cost"), "demand": ("Load", "p_set")}[shock["type"]]
+    df = n.df(component)
+    selected = df.index[df.carrier.isin(shock["carriers"])]
+    if selected.empty:
+        raise ValueError(f"No {component} with carriers {shock['carriers']}")
+    df.loc[selected, attr] *= shock["factor"]
+    pnl = n.pnl(component)[attr]
+    pnl_selected = pnl.columns.intersection(selected)
+    pnl[pnl_selected] *= shock["factor"]
+    logger.info(
+        f"Shock {shock['type']}: {attr} x {shock['factor']} for {len(selected)} {component}s "
+        f"({len(pnl_selected)} time-varying): {list(selected)}"
+    )
+
+
 def set_co2_price(
     n: pypsa.Network,
 ) -> None:
@@ -206,7 +224,8 @@ if __name__ == "__main__":
     np.random.seed(solve_opts.get("seed", 123))
 
     n = pypsa.Network(snakemake.input.network)
-    m = pypsa.Network(snakemake.input.weather_network)
+    shock = snakemake.params.get("shock")  # test_shock: design weather, no weather network
+    m = pypsa.Network(snakemake.input.weather_network) if shock is None else None
 
     planning_horizons = snakemake.wildcards.get("planning_horizons", "")
 
@@ -223,10 +242,13 @@ if __name__ == "__main__":
 
     try:
         # In the first myopic horizon heat buses are only clustered in add_existing_baseyear
-        if m.buses.index.str.contains("residential |services ").any():
-            cluster_heat_buses(m)
-        set_weather(n, m)
+        if shock is None:
+            if m.buses.index.str.contains("residential |services ").any():
+                cluster_heat_buses(m)
+            set_weather(n, m)
         n.optimize.fix_optimal_capacities()
+        if shock is not None:
+            apply_shock(n, shock)
         # ICE fleet links have no capex, so the design solve sized them to the design-year
         # peak only; keep them extendable so another weather year's transport demand is served.
         ice = n.links.index[(n.links.carrier == "land transport oil") & n.links.capital_cost.eq(0)]
