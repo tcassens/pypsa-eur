@@ -30,29 +30,53 @@ def set_weather(
     n: pypsa.Network,
     n_weather: pypsa.Network,
 ) -> None:
-    """Set weather-dependent parameters from n_weather to n."""
+    """Set weather-dependent parameters from n_weather to n, matched by name.
+
+    In myopic networks, assets of earlier build years (e.g. "DK1 0 solar-2030")
+    take the series of the same asset with any build year in n_weather.
+    """
+    def strip_build_year(names):
+        return names.str.replace(r"-\d{4}$", "", regex=True)
+
     for c, attr in [
         ("Generator", "p_max_pu"),
         ("StorageUnit", "p_max_pu"),
         ("StorageUnit", "inflow"),
         ("Load", "p_set"),
-        ("Link", "efficiency")
+        ("Link", "efficiency"),
+        ("Link", "p_max_pu"),  # e.g. BEV charger availability
+        ("Store", "e_min_pu"),  # e.g. EV battery DSM
+        ("Store", "e_max_pu"),  # e.g. PTES capacity (temperature-dependent)
     ]:
         target = n.pnl(c)[attr]
-        source = n_weather.pnl(c)[attr].values
+        source = n_weather.pnl(c)[attr]
 
-        # Check if the source has the same shape as the target
-        if target.shape != source.shape:
+        # Check if the source has the same number of snapshots as the target
+        if len(target) != len(source):
             logger.error(
-                f"Shape mismatch between source and target for {c} {attr}: "
-                f"{source.shape} != {target.shape}"
+                f"Snapshot mismatch between source and target for {c} {attr}: "
+                f"{len(source)} != {len(target)}"
             )
             raise ValueError(
-                f"Shape mismatch between source and target for {c} {attr}: "
-                f"{source.shape} != {target.shape}"
+                f"Snapshot mismatch between source and target for {c} {attr}: "
+                f"{len(source)} != {len(target)}"
             )
-        else:
-            target.loc[:, :] = source
+
+        # Exact name first, else the name without build year
+        lookup = dict(zip(strip_build_year(source.columns), source.columns))
+        lookup.update(zip(source.columns, source.columns))
+        matched = {
+            col: lookup.get(col, lookup.get(base))
+            for col, base in zip(target.columns, strip_build_year(target.columns))
+            if col in lookup or base in lookup
+        }
+        missing = target.columns.difference(list(matched))
+        if not missing.empty:
+            logger.warning(
+                f"{len(missing)} {c} {attr} series not in weather network, kept from design year: "
+                f"{list(missing[:5])}"
+            )
+        target.loc[:, list(matched)] = source[list(matched.values())].values
 
 def set_co2_price(
     n: pypsa.Network,
