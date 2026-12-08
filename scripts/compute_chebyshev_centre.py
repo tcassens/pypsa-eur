@@ -43,7 +43,7 @@ def load_mga_points(near_opt_csv):
     )
 
 
-def chebyshev_centre(points, range_tol=1e-6):
+def chebyshev_centre(points, range_tol=1e-6, normalize=False):
     """
     Chebyshev centre of the convex hull of ``points``.
 
@@ -53,12 +53,17 @@ def chebyshev_centre(points, range_tol=1e-6):
     below ``range_tol`` times the largest range (e.g. ``tes`` ~ 0) are dropped,
     since qhull fails on flat input, and kept at their mean value.
 
+    With ``normalize``, each dimension is min-max scaled to [0, 1] before the
+    hull is built, so dimensions with large EUR ranges do not dominate the
+    ball. The centre is mapped back to EUR; the radius is then the EUR
+    distance from that centre to the nearest hull facet.
+
     Returns
     -------
     centre : pd.Series
         Centre per dimension (EUR).
     radius : float
-        Radius of the largest ball inside the hull (EUR).
+        Radius of the ball around the centre inside the hull (EUR).
     """
     ranges = points.max() - points.min()
     kept = ranges.index[ranges > range_tol * ranges.max()]  # flat dims break qhull
@@ -66,7 +71,11 @@ def chebyshev_centre(points, range_tol=1e-6):
     if len(dropped):
         logger.info(f"Dropping zero-range dimensions {list(dropped)}")
 
-    hull = ConvexHull(points[kept].to_numpy() / 1e6) # MEUR/a 
+    # x_scaled = (x - shift) / scale: [0, 1] per dim, or plain MEUR/a
+    shift = points[kept].min() if normalize else pd.Series(0.0, index=kept)
+    scale = ranges[kept] if normalize else pd.Series(1e6, index=kept)
+
+    hull = ConvexHull(((points[kept] - shift) / scale).to_numpy())
     A, b = hull.equations[:, :-1], hull.equations[:, -1]  # inside: A x + b <= 0, |A_i| = 1
     c = np.zeros(len(kept) + 1)  # variables [x, r]
     c[-1] = -1  # max r
@@ -81,8 +90,15 @@ def chebyshev_centre(points, range_tol=1e-6):
         raise RuntimeError(f"Chebyshev centre LP failed: {res.message}")
 
     centre = points.mean()  # dropped dims keep their constant value
-    centre[kept] = res.x[:-1] * 1e6  # back to EUR/a
-    return centre, res.x[-1] * 1e6
+    centre[kept] = res.x[:-1] * scale + shift  # back to EUR/a
+    if not normalize:
+        return centre, res.x[-1] * 1e6
+
+    # radius in EUR: distance from the centre to the nearest facet of the EUR hull
+    hull = ConvexHull(points[kept].to_numpy() / 1e6)  # MEUR/a
+    A, b = hull.equations[:, :-1], hull.equations[:, -1]
+    radius = (-(A @ (centre[kept].to_numpy() / 1e6) + b)).min()  # smallest slack
+    return centre, radius * 1e6
 
 
 if __name__ == "__main__":
@@ -113,7 +129,8 @@ if __name__ == "__main__":
     points = load_mga_points(snakemake.input.near_opt)  # one point per direction, EUR/a per dim
     logger.info(f"Loaded {len(points)} MGA points in dimensions {list(points.columns)}")
 
-    centre, radius = chebyshev_centre(points)
+    normalize = mga_config["pathway"].get("normalize", False)
+    centre, radius = chebyshev_centre(points, normalize=normalize)
     logger.info(f"Chebyshev centre (EUR): {centre.to_dict()}, radius {radius:.4g} EUR")
 
     out = {
