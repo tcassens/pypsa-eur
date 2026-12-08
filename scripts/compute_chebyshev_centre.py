@@ -49,6 +49,29 @@ def load_mga_points(near_opt_csv):
     )
 
 
+def non_degenerate(dir_hashes, cache_dir, network_hash, dual_tol=1e-6):
+    """
+    Directions whose MGA solve has a non-zero budget dual.
+
+    A zero ``budget_constraint_dual`` (cache ``info/`` JSON) means relaxing the
+    budget would not improve the direction's objective: the dimension sits at
+    its bound (e.g. "min X" with X = 0) and the barrier returns the middle of
+    a face of alternative optima, so the other coordinates are arbitrary.
+    Points without an info file are kept.
+    """
+    keep = []
+    for h in dir_hashes:
+        try:
+            with open(f"{cache_dir}/info/info_{network_hash}_{h}.json") as f:
+                dual = json.load(f)["budget_constraint_dual"]
+        except (FileNotFoundError, KeyError):
+            logger.warning(f"No budget dual for direction {h}, keeping it")
+            dual = None
+        if dual is None or abs(dual) > dual_tol:
+            keep.append(h)
+    return pd.Index(keep, name="dir_hash")
+
+
 def chebyshev_centre(points, range_tol=1e-6, normalize=False):
     """
     Chebyshev centre of the convex hull of ``points``.
@@ -204,7 +227,13 @@ if __name__ == "__main__":
         raise ValueError(f"near-opt.pathway.centre_design '{centre_design}' is not supported")
     out["centre_design"] = centre_design
     if centre_design == "combination":  # capacities fixed to this combination of the MGA points
-        out["weights"] = combination_weights(points, centre).to_dict()
+        keep = non_degenerate(points.index, mga_config["cache_dir"], network_hash)
+        logger.info(
+            f"Dropping {len(points) - len(keep)} degenerate points (zero budget dual) "
+            f"before the combination weights: {list(points.index.difference(keep))}"
+        )
+        out["n_points_weights"] = len(keep)
+        out["weights"] = combination_weights(points.loc[keep], centre).to_dict()
     with open(snakemake.output.centre, "w") as f:
         json.dump(out, f, indent=2)
     logger.info(f"Centre written to {snakemake.output.centre}")
