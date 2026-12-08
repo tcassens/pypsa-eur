@@ -110,7 +110,7 @@ before_update.txt
 # archived / superseded configs (kept locally, not tracked)
 config/archive/
 
-mga-cache/*
+mga-cache*/
 
 # pixi environments
 .pixi/*
