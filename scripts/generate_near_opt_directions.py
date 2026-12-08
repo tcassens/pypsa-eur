@@ -23,7 +23,7 @@ from _helpers import (
     update_config_from_wildcards,
 )
 from solve_second_network import fix_networks
-from mga_helpers import remaining_slack
+from mga_helpers import remaining_slack, slack_value
 from pypsa.optimization.mga import hash_direction, hash_mga
 
 # Import direction generation functions from compute_near_opt
@@ -70,11 +70,11 @@ if __name__ == "__main__":
     # Compute slack (needed for network hash)
     slack_config = mga_config.get("slack", {})
     if slack_config.get("relative", True):
-        slack = slack_config.get("value", 0.05)
+        slack = slack_value(slack_config, snakemake.wildcards.planning_horizons, 0.05)
         logger.info(f"Using relative slack: {slack}")
     else:
         # Absolute slack in currency units — use statistics to match compute_near_opt_batch.py
-        absolute_slack = float(slack_config.get("value", 0.0))
+        absolute_slack = float(slack_value(slack_config, snakemake.wildcards.planning_horizons, 0.0))
         objective_value = float(n.statistics.capex().sum() + n.statistics.opex().sum())
         if objective_value == 0:
             raise ValueError("Network objective is zero.")

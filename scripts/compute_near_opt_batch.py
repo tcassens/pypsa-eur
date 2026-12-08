@@ -30,7 +30,7 @@ from compute_near_opt import (
     fill_dimension_weights,
     load_dimensions_from_config,
 )
-from mga_helpers import apply_extra_functionality, export_mga_capacities, export_mga_information
+from mga_helpers import apply_extra_functionality, export_mga_capacities, export_mga_information, slack_value
 from solve_second_network import fix_networks
 
 logger = logging.getLogger(__name__)
@@ -74,10 +74,10 @@ if __name__ == "__main__":
     # Compute slack
     slack_config = mga_config.get("slack", {})
     if slack_config.get("relative", True):
-        slack = slack_config.get("value", 0.05)
+        slack = slack_value(slack_config, planning_horizons, 0.05)
         logger.info(f"Using relative slack: {slack}")
     else:
-        absolute_slack = float(slack_config.get("value", 0.0))
+        absolute_slack = float(slack_value(slack_config, planning_horizons, 0.0))
         objective_value = float(n.statistics.capex().sum() + n.statistics.opex().sum())
         if objective_value == 0:
             raise ValueError("Network objective is zero.")

@@ -30,7 +30,7 @@ from _helpers import (
     update_config_from_wildcards,
 )
 from compute_near_opt import fill_dimension_weights, load_dimensions_from_config
-from mga_helpers import apply_extra_functionality, total_cost
+from mga_helpers import apply_extra_functionality, slack_value, total_cost
 from solve_second_network import fix_networks
 
 logger = logging.getLogger(__name__)
@@ -122,9 +122,9 @@ if __name__ == "__main__":
     # get slack from config, for the summary and checks only (no budget constraint is added)
     slack_config = mga_config.get("slack", {})
     if slack_config.get("relative", True):
-        slack = slack_config.get("value", 0.05)
+        slack = slack_value(slack_config, planning_horizons, 0.05)
     else:
-        slack = float(slack_config.get("value", 0.0)) / float(
+        slack = float(slack_value(slack_config, planning_horizons, 0.0)) / float(
             n.statistics.capex().sum() + n.statistics.opex().sum()
         )
     logger.info(f"Using relative slack: {slack}")

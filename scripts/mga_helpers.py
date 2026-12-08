@@ -110,6 +110,21 @@ def total_cost(n):
     return float(n.statistics.capex().sum() + n.statistics.opex().sum())
 
 
+def slack_value(slack_config, planning_horizons, default=0.05):
+    """
+    near-opt.slack.value, or near-opt.slack.per_year[planning_horizons] if
+    near-opt.slack.per_year.enable is true (same unit as value, see slack.relative).
+    """
+    per_year = slack_config.get("per_year", {})
+    if not per_year.get("enable", False):
+        return slack_config.get("value", default)
+    values = {int(k): v for k, v in per_year.items() if k != "enable"}
+    year = int(planning_horizons)
+    if year not in values:
+        raise ValueError(f"near-opt.slack.per_year has no slack for {year} (has {sorted(values)})")
+    return values[year]
+
+
 def remaining_slack(n, slack, network_path, reference_path):
     """
     Relative slack for an MGA on n such that its budget is (1 + slack) * C* of
