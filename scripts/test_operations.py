@@ -22,6 +22,7 @@ from _helpers import (
 from solve_network import prepare_network, collect_kwargs, create_optimization_model
 from _benchmark import memory_logger
 from mga_helpers import extract_net_load, extract_emissions, extract_objective
+from scripts.prepare_sector_network import cluster_heat_buses
 
 logger = logging.getLogger(__name__)
 
@@ -221,8 +222,16 @@ if __name__ == "__main__":
                 comp[attr] *= (1 + buffer)
 
     try:
+        # In the first myopic horizon heat buses are only clustered in add_existing_baseyear
+        if m.buses.index.str.contains("residential |services ").any():
+            cluster_heat_buses(m)
         set_weather(n, m)
         n.optimize.fix_optimal_capacities()
+        # ICE fleet links have no capex, so the design solve sized them to the design-year
+        # peak only; keep them extendable so another weather year's transport demand is served.
+        ice = n.links.index[(n.links.carrier == "land transport oil") & n.links.capital_cost.eq(0)]
+        n.links.loc[ice, "p_nom_extendable"] = True
+        logger.info(f"Kept {len(ice)} zero-capex land transport oil links extendable")
         prepare_network(
             n,
             solve_opts=solve_opts,
