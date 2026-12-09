@@ -237,8 +237,11 @@ rule collect_optimal_pathway_mga:
 
 
 def pathway_names(horizons):
-    """All full-length o/c pathways with at least one c step (all-o = cost-opt pathway), e.g. o2030-c2040."""
+    """All full-length o/c pathways with at least one c step (all-o = cost-opt pathway), e.g. o2030-c2040.
+    With near-opt.pathway.only_chebyshev_pathway only the all-c pathway, e.g. c2030-c2040."""
     from itertools import product
+    if config.get("near-opt", {}).get("pathway", {}).get("only_chebyshev_pathway", False):
+        return ["-".join("c" + str(h) for h in horizons)]
     return [
         "-".join(s + str(h) for s, h in zip(steps, horizons))
         for steps in product("oc", repeat=len(horizons))
