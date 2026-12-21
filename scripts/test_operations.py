@@ -99,12 +99,16 @@ def apply_shock(n: pypsa.Network, shock: dict) -> None:
 
 def set_co2_price(
     n: pypsa.Network,
+    co2_price: float | None = None,
 ) -> None:
-    """Sets CO2 price based on the dual variable of the CO2 constraint (from the already optimized network n). Removes CO2 limit."""
+    """Sets CO2 price based on the dual variable of the CO2 constraint (from the already optimized network n,
+    or the given co2_price in EUR/tCO2, e.g. the dual of the cost-opt network). Removes CO2 limit."""
     # Follow implementation roughly by Gotske et al, 2024. (https://github.com/ebbekyhl/multi-weather-year-assessment/blob/8aed88728e7a0848de5fd987ff8303761a8f5687/scripts/update_network.py#L150)
 
     # Extract CO2 price from optimised network
-    co2_price = -n.global_constraints.loc["CO2Limit","mu"] # in EUR/tCO2
+    if co2_price is None:
+        co2_price = -n.global_constraints.loc["CO2Limit","mu"] # in EUR/tCO2
+    logger.info(f"CO2 price {co2_price:.2f} EUR/t")
 
     # Remove hard CO2 cap.
     n.remove("GlobalConstraint", "CO2Limit")
@@ -232,7 +236,7 @@ if __name__ == "__main__":
     # Add small buffer to optimal capacities to avoid numerical infeasibilities
     # when running under a different weather year. Scales with retry attempt.
     capacity_buffers = [0.001, 0.005, 0.01, 0.02]
-    attempt = getattr(snakemake, "attempt", 1)
+    attempt = snakemake.resources.attempt
     buffer = capacity_buffers[min(attempt - 1, len(capacity_buffers) - 1)]
     logger.info(f"Adding {buffer*100:.2f}% capacity buffer (attempt {attempt})")
     for comp in [n.generators, n.links, n.stores, n.storage_units]:
@@ -265,12 +269,27 @@ if __name__ == "__main__":
         logging_frequency = snakemake.config.get("solving", {}).get(
             "mem_logging_frequency", 30
         )
-        if snakemake.config["run"]["stress_tests"].get("mode", "") == "co2-price":
+        stress_tests = snakemake.config["run"]["stress_tests"]
+        if stress_tests.get("mode", "") == "co2-price":
             print("Setting CO2 price based on previous optimization.")
-            set_co2_price(n)
+            # own: dual of this network; cost-opt: dual of the cost-opt network of the same horizon
+            co2_price_from = stress_tests.get("co2_price_from", "own")
+            if co2_price_from == "cost-opt":
+                co2_price = -pypsa.Network(snakemake.input.co2_price_network).global_constraints.at["CO2Limit", "mu"]
+            elif co2_price_from == "own":
+                co2_price = None
+            else:
+                raise ValueError(f"run.stress_tests.co2_price_from must be 'own' or 'cost-opt', not {co2_price_from!r}")
+            logger.info(f"CO2 price from: {co2_price_from}")
+            set_co2_price(n, co2_price)
         with memory_logger(
             filename=getattr(snakemake.log, "memory", None), interval=logging_frequency
         ) as mem:
+            # On Snakemake retries switch to the retry solver profile (as compute_near_opt_batch)
+            solving = snakemake.params.solving
+            if attempt > 1:
+                solving["solver"]["options"] = solving["solver"].get("retry_options", solving["solver"]["options"])
+            logger.info(f"Solver options: {solving['solver']['options']} (attempt {attempt})")
             model_kwargs, solve_kwargs = collect_kwargs(
                 snakemake.config,
                 snakemake.params.solving,
@@ -288,13 +307,8 @@ if __name__ == "__main__":
             )
             status, condition = n.optimize.solve_model(**solve_kwargs)
             if status == "warning":
-                logger.warning(
-                    f"Solver status: {status}, condition: {condition}"
-                )
-                try:
-                    n.model.print_infeasibilities()
-                except AttributeError:
-                    logger.warning("print_infeasibilities not available in this pypsa version")
+                # fail fast (no IIS on the full model) so Snakemake retries with buffer + retry_options
+                raise RuntimeError(f"Solver status: {status}, condition: {condition} (attempt {attempt})")
 
         logger.info(f"Maximum memory usage: {mem.mem_usage}")
 

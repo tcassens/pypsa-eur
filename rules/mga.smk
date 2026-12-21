@@ -84,6 +84,8 @@ rule test_operations:
     input:
         network=RESULTS
         + "networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.nc",
+        co2_price_network=RESULTS  # cost-opt network of the same horizon, used if run.stress_tests.co2_price_from: cost-opt
+        + "networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}.nc",
         weather_network = "resources/" + config["run"]["prefix"] + "/{operational_year}/networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}.nc",
     output:
         network=RESULTS + "networks/{operational_year}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.nc",
@@ -111,6 +113,7 @@ rule test_operations:
     resources:
         mem_mb=config_provider("solving", "mem_mb"),
         runtime=8 * 60,
+        attempt=lambda wildcards, attempt: attempt,  # read by the script for buffer + solver.retry_options
     benchmark:
         (
             RESULTS
@@ -141,6 +144,8 @@ rule test_shock:
     input:
         network=RESULTS
         + "networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.nc",
+        co2_price_network=RESULTS  # cost-opt network of the same horizon, used if run.stress_tests.co2_price_from: cost-opt
+        + "networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}.nc",
     output:
         network=RESULTS + "networks/{shock}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.nc",
         load_shedding=val_shock("load_shedding.csv"),
@@ -167,6 +172,7 @@ rule test_shock:
     resources:
         mem_mb=config_provider("solving", "mem_mb"),
         runtime=8 * 60,
+        attempt=lambda wildcards, attempt: attempt,  # read by the script for buffer + solver.retry_options
     benchmark:
         (
             RESULTS
