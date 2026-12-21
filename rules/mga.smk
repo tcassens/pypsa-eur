@@ -391,6 +391,119 @@ rule compute_near_opt_batch:
         "../scripts/compute_near_opt_batch.py"
 
 
+# ========== Near-Opt Targeted Rounds (near-opt.approx.targeted) ==========
+# After the ordinary MGA (round 0), each round proposes up to `candidates` directions
+# from the hull of all points so far (maximal-centre-then-facets of
+# intersecting-near-opt-spaces) and solves them with the batch rule, until the
+# round manifest says done (converged, no directions left or max_rounds).
+# =========================================================
+
+def targeted(suffix):  # files of the targeted rounds
+    return (RESULTS + "near_opt/targeted/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}/" + suffix)
+
+
+def _get_round_batches(wildcards, rnd):
+    """Batch CSVs of round `rnd` (round 0 = the ordinary MGA batches)."""
+    if rnd == 0:
+        return _get_all_batch_results(wildcards)
+    w = {k: v for k, v in wildcards.items() if k != "round"}
+    manifest = checkpoints.propose_near_opt_directions.get(round=str(rnd), **w).output.manifest
+    with open(manifest) as f:
+        directions = json.load(f)["directions"]
+    max_parallel = config_provider("near-opt", "approx", "max_parallel")(wildcards)
+    batch_hashes = [
+        hashlib.md5("_".join(sorted(directions[i : i + max_parallel])).encode()).hexdigest()[:8]
+        for i in range(0, len(directions), max_parallel)
+    ]  # as _get_near_opt_batches
+    return expand(targeted("round{round}_batches/batch_{batch_hash}.csv"), round=rnd, batch_hash=batch_hashes, **w)
+
+
+def _get_previous_round(wildcards):
+    """Inputs of round r: batch CSVs of round r-1, its cumulative points and its manifest."""
+    rnd = int(wildcards.round)
+    w = {k: v for k, v in wildcards.items() if k != "round"}
+    if rnd == 1:
+        return {
+            "batch_results": _get_round_batches(wildcards, 0),
+            "manifest": expand(RESULTS + "near_opt/directions/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_manifest.json", **w)[0],
+        }
+    return {
+        "batch_results": _get_round_batches(wildcards, rnd - 1) + expand(targeted("round{round}_points.csv"), round=rnd - 1, **w),
+        "manifest": expand(targeted("round{round}_manifest.json"), round=rnd - 1, **w)[0],
+    }
+
+
+checkpoint propose_near_opt_directions:
+    """Propose the directions of one targeted round from all points so far."""
+    wildcard_constraints:
+        round=r"[1-9]\d*",
+        pathway_suffix=PATHWAY_SUFFIX,
+    message:
+        "Proposing near-optimal directions of round {wildcards.round} for {wildcards.run}"
+    input:
+        unpack(_get_previous_round),
+    output:
+        directions_dir=directory(targeted("round{round}/")),
+        manifest=targeted("round{round}_manifest.json"),
+        points=targeted("round{round}_points.csv"),
+    log:
+        python=RESULTS + "logs/mga/propose_near_opt_directions/round{round}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_python.log",
+    benchmark:
+        RESULTS + "benchmarks/mga/propose_near_opt_directions/round{round}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}"
+    threads: 1
+    resources:
+        mem_mb=8000,
+        runtime=240,
+    conda:
+        "../envs/environment.yaml"
+    script:
+        "../scripts/propose_near_opt_directions.py"
+
+
+def _get_round_direction_files(wildcards):
+    """Direction JSONs of this batch of a targeted round."""
+    w = {k: v for k, v in wildcards.items() if k not in ("round", "batch_hash")}
+    manifest = checkpoints.propose_near_opt_directions.get(round=wildcards.round, **w).output.manifest
+    with open(manifest) as f:
+        directions = json.load(f)["directions"]
+    max_parallel = config_provider("near-opt", "approx", "max_parallel")(wildcards)
+    for i in range(0, len(directions), max_parallel):
+        batch_dirs = directions[i : i + max_parallel]
+        if hashlib.md5("_".join(sorted(batch_dirs)).encode()).hexdigest()[:8] == wildcards.batch_hash:
+            return expand(targeted("round{round}/{dir_hash}.json"), round=wildcards.round, dir_hash=batch_dirs, **w)
+    raise ValueError(f"Batch {wildcards.batch_hash} not in round {wildcards.round}")
+
+
+use rule compute_near_opt_batch as compute_near_opt_batch_round with:
+    wildcard_constraints:
+        batch_hash=r"[a-f0-9]{8}",
+        round=r"[1-9]\d*",
+        pathway_suffix=PATHWAY_SUFFIX,
+    input:
+        network=RESULTS + "networks/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.nc",
+        direction_files=_get_round_direction_files,
+        manifest=targeted("round{round}_manifest.json"),  # remaining slack, copied from round 0
+    output:
+        batch_result=temp(targeted("round{round}_batches/batch_{batch_hash}.csv")),
+    log:
+        python=RESULTS + "logs/mga/compute_near_opt_batch/round{round}_batch_{batch_hash}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_python.log",
+    benchmark:
+        RESULTS + "benchmarks/mga/compute_near_opt_batch/round{round}_batch_{batch_hash}_base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}"
+
+
+def _get_near_opt_results(wildcards):
+    """Batch CSVs of the MGA, or with targeted rounds the cumulative points of the last round."""
+    if not config_provider("near-opt", "approx", "targeted", "enabled", default=False)(wildcards):
+        return _get_all_batch_results(wildcards)
+    max_rounds = config_provider("near-opt", "approx", "targeted", "max_rounds")(wildcards)
+    for rnd in range(1, max_rounds + 2):  # the script stops at round max_rounds + 1 at the latest
+        out = checkpoints.propose_near_opt_directions.get(round=str(rnd), **wildcards).output
+        with open(out.manifest) as f:
+            if json.load(f)["done"]:
+                return [out.points]
+    raise RuntimeError(f"Targeted rounds not done after round {max_rounds + 1}")
+
+
 checkpoint aggregate_near_opt:
     """Combine all near-opt batch results into the final CSV (parallel equivalent of compute_near_opt).
 
@@ -410,7 +523,7 @@ checkpoint aggregate_near_opt:
     message:
         "Aggregating near-optimal batch results for {wildcards.run}"
     input:
-        batch_results=_get_all_batch_results,
+        batch_results=_get_near_opt_results,
         manifest=RESULTS + "near_opt/directions/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}_manifest.json",
     output:
         near_opt_solutions=RESULTS + "near_opt/base_s_{clusters}_{opts}_{sector_opts}_{planning_horizons}{pathway_suffix}.csv",
